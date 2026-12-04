@@ -128,14 +128,14 @@ const { markdown, unsupported } = exportMarkdown(await editor.save(), {
 | `quote` | `> text` + `— caption` |
 | `warning`, `alert` | GFM callout `> [!WARNING]`, `> [!NOTE]` … |
 | `code`, `mermaid` | fenced code block |
-| `table` | GFM table (empty header row when `withHeadings` is false) |
+| `table` | GFM table (empty header row when `withHeadings` is false), up to 64 columns |
 | `delimiter` | `---` |
 | `image`, `simpleImage`, `drawio`, `gallery` | `![caption](url)` |
 | `video`, `attaches`, `embed`, `iframe`, `linkTool`, `snippet` | `[title](url)` |
 | `columns`, `spoiler` | inner blocks, flattened (spoiler title in bold) |
 | anything else | placeholder, type added to `unsupported` |
 
-Text is escaped so it stays text (`1. x`, `# x`, `==` under a line, `*`, `_`, `~`, `[`, `!`, `&`, every `<`). Link and image URLs pass an allow-list of schemes (`http`, `https`, `mailto`, `tel`, `ftp`, relative, `#anchor`) checked the way a browser sees them; `&` and `\` in a URL are encoded so a Markdown renderer cannot decode them into something else. `<script>`/`<style>` content is removed. Big or hostile input (200k table rows, 1 MB of nested tags) is handled in linear time without stack overflows. The export is one-way: `markdownToBlocks` will not give the same document back.
+Text is escaped so it stays text (`1. x`, `# x`, `==` under a line, `*`, `_`, `~`, `[`, `!`, `&` before a name, `<` before a letter or `/`; a lone CR is a space). Image captions are also safe inside the `alt` attribute (quotes encoded). Link and image URLs pass an allow-list of schemes (`http`, `https`, `mailto`, `tel`, `ftp`, relative, `#anchor`) checked the way a browser sees them; `&` and `\` in a URL are encoded so a Markdown renderer cannot decode them into something else. `<script>`/`<style>` content is removed. Big or hostile input (200k table rows, megabytes of nested or unclosed tags, comments, `<script>`) is handled in linear time without stack overflows; tables are cut to 64 columns. The export is one-way: `markdownToBlocks` will not give the same document back.
 
 Callouts use GitHub syntax (`> [!WARNING]`); renderers without it show `[!WARNING]` as the first line of a quote. Two list blocks in a row are separated by an empty HTML comment `<!-- -->`, otherwise Markdown would merge them into one list.
 

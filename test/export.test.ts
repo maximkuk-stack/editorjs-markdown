@@ -252,8 +252,8 @@ test('encoded dangerous schemes are dropped from links and images', () => {
 
 test('URL with & and \\ renders back to the same URL', () => {
   const out = md([p('<a href="https://x.ru/a?b=1&amp;c=&#106;&amp;d=\\e">t</a>')]);
-  assert.equal(out, '[t](https://x.ru/a?b=1&amp;c=j&amp;d=%5Ce)');
-  assert.match(html(out), /href="https:\/\/x\.ru\/a\?b=1&amp;c=j&amp;d=%5Ce"/);
+  assert.equal(out, '[t](https://x.ru/a?b=1&amp;c=j&amp;d=/e)');
+  assert.match(html(out), /href="https:\/\/x\.ru\/a\?b=1&amp;c=j&amp;d=\/e"/);
 });
 
 test('&lt; split by a dropped tag or comment never becomes raw HTML', () => {
@@ -323,4 +323,71 @@ test('quote caption is escaped, code span pads edge backticks', () => {
 
 test('a stray closing tag does not close the open ones', () => {
   assert.equal(inlineHtmlToMarkdownLossy('<b>a</i>b</b>'), '**ab**');
+});
+
+
+// ───────────── regressions from the second review (04.12) ─────────────
+test('image caption cannot break out of the alt attribute', () => {
+  for (const caption of ['x" onerror="alert(1)', "x' onerror='alert(1)", '&lt;img src="x" onerror="alert(1)"&gt;',
+    'a`b <img src=x onerror=alert(1)>', '`&lt;img src=x onerror=alert(1)&gt;`']) {
+    const out = html(md([{ type: 'image', data: { file: { url: 'https://x/a.png' }, caption } }]));
+    assert.ok(!/<[^>]*\son[a-z]+\s*=/i.test(out.replace(/"[^"]*"/g, '""')), caption + ' → ' + out);
+    assert.equal((out.replace(/"[^"]*"/g, '""').match(/<img/g) ?? []).length, 1, out);
+  }
+});
+
+test('lone CR is a line break for Markdown: it must not start blocks', () => {
+  const out = html(md([p('a\r==\rb\r# h\r- li\r&gt; q'), { type: 'header', data: { text: 't\r# x', level: 2 } },
+    { type: 'table', data: { withHeadings: true, content: [['h'], ['a\rb']] } }]));
+  assert.ok(!/<h1|<ul|<blockquote/.test(out), out);
+  assert.equal((out.match(/<h2/g) ?? []).length, 1);
+  assert.equal((out.match(/<tr>/g) ?? []).length, 2);
+});
+
+test('hostile input stays linear (comments, script, captions, emphasis runs, types, wide tables)', () => {
+  const run = (name: string, f: () => unknown) => {
+    const t = Date.now();
+    f();
+    assert.ok(Date.now() - t < 3000, name + ' took ' + (Date.now() - t) + ' ms');
+  };
+  run('<!--', () => inlineHtmlToMarkdownLossy('<!--'.repeat(250000)));
+  run('<script>', () => inlineHtmlToMarkdownLossy('<script>'.repeat(100000)));
+  run('<style ', () => inlineHtmlToMarkdownLossy('<style '.repeat(100000)));
+  run('caption <', () => md([{ type: 'image', data: { file: { url: 'https://x/a' }, caption: '<'.repeat(2000000) } }]));
+  run('<b>a</b>', () => inlineHtmlToMarkdownLossy('<b>a</b>'.repeat(400000)));
+  run('quotes', () => inlineHtmlToMarkdownLossy('<a "'.repeat(200000)));
+  run('types', () => exportMarkdown({ blocks: Array.from({ length: 80000 }, (_, i) => ({ type: 't' + i, data: {} })) }));
+  run('wide table', () => {
+    const out = md([{ type: 'table', data: { content: [Array(4000).fill('x'), ...Array.from({ length: 4000 }, () => [])] } }]);
+    assert.ok(out.length < 2_000_000, String(out.length));
+  });
+});
+
+test('runs of the same emphasis merge without quadratic cost and stay correct', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<b>a</b><b>b</b> <b>c</b>'), '**ab** **c**');
+  assert.equal(inlineHtmlToMarkdownLossy('<i>a </i><i>b</i>'), '*a* *b*');
+  assert.match(html(inlineHtmlToMarkdownLossy('<b>a</b>'.repeat(5))), /<strong>aaaaa<\/strong>/);
+});
+
+test('prototype names are not tags or alert kinds', () => {
+  assert.equal(md([{ type: 'alert', data: { type: 'constructor', message: 'x' } }]), '> [!NOTE]\n> x');
+  assert.equal(inlineHtmlToMarkdownLossy('<constructor>x</constructor><toString>y</toString>'), 'xy');
+});
+
+test('lists inside columns/spoiler do not merge with a list before them', () => {
+  const ul = (t: string) => ({ type: 'list', data: { style: 'unordered', items: [{ content: t, meta: {}, items: [] }] } });
+  const out = html(md([ul('a'), { type: 'columns', data: { cols: [{ blocks: [ul('b')] }] } },
+    { type: 'spoiler', data: { title: '', items: { blocks: [ul('c')] } } }]));
+  assert.equal((out.match(/<ul>/g) ?? []).length, 3, out);
+});
+
+test('URLs: #fragment with colon kept, U+2028 and NBSP encoded as UTF-8, big start capped', () => {
+  assert.equal(md([p('<a href="page.html#sec:2">s</a>')]), '[s](page.html#sec:2)');
+  assert.equal(md([p('<a href="https://x/a b&nbsp;c">s</a>')]), '[s](https://x/a%E2%80%A8b%C2%A0c)');
+  assert.match(md([{ type: 'list', data: { style: 'ordered', meta: { start: 12345678901 }, items: ['a'] } }]), /^999999999\. a$/);
+});
+
+test('escaping noise: < before space or digit stays plain', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('a &lt; b, 1&lt;2, x&lt;=y'), 'a < b, 1<2, x<=y');
+  assert.ok(!/<[a-z]/i.test(html(md([p('a &lt; b')])).replace(/<\/?p>/g, '')));
 });
