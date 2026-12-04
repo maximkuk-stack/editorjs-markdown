@@ -23,7 +23,7 @@ const inline: Array<[string, string]> = [
   ['<a href="https://x.ru/a b(c)">t</a>', '[t](https://x.ru/a%20b%28c%29)'],
   ['<code>a*b</code>', '`a*b`'],
   ['<code>a`b</code>', '``a`b``'],
-  ['<code>&lt;div&gt;</code>', '`<div>`'],
+  ['<code>&lt;div&gt;</code>', '&lt;div>'],
   ['<code><b>x</b></code>', '`x`'],
   ['<u>подчёркнутый</u> <mark>маркер</mark> <span style="color:red">цвет</span>', 'подчёркнутый маркер цвет'],
   ['<font color="red">старый</font>', 'старый'],
@@ -466,4 +466,46 @@ test('list inside a titled spoiler is separated from the next list; pipe in a co
   const t = md([{ type: 'table', data: { withHeadings: true, content: [['h'], ['<code>a|b</code>']] } }]);
   assert.equal(t.split('\n')[2], '| `a\\|b` |');
   assert.equal((html(t).match(/<td>/g) ?? []).length, 1);
+});
+
+
+// ───────────── regressions from the fourth review (04.12): raw < never leaves a code span ─────────────
+const noHtml = (out: string) => !/<(?:img|svg|script|iframe)\b|<[^>]*\son[a-z]+\s*=|href="javascript:/i.test(out.replace(/"[^"]*"/g, '""'));
+
+test('inline code with < is written as text, so no renderer can turn it into HTML', () => {
+  const cases = [
+    '<code>x``y</code><code>&lt;img src=x onerror=alert(1)&gt;</code>',
+    '<i><code>x``y</code></i><i><code>&lt;img src=x onerror=alert(1)&gt;</code></i>',
+    'docs: https://example.com/api<code>&lt;img src=x onerror=alert(1)&gt;</code>',
+    'www.example.com<code>&lt;img src=x onerror=alert(1)&gt;</code>',
+    '<s>old <code>a~~&lt;img src=x onerror=alert(1)&gt;</code></s>',
+    '<s><code>&lt;img src=x onerror=alert(1)&gt;~~</code></s>',
+    '<i><s><b>\\</b></s><code>&lt;img src=x onerror=alert(1)&gt;</code></i>',
+    '<a href="https://x/">l<code>q\\\\|&lt;svg onload=alert(1)&gt;</code></a>',
+  ];
+  for (const c of cases) {
+    const m = md([p(c)]);
+    assert.ok(!/<(?!!-- )/.test(m), c + ' → raw < in ' + m);
+    assert.ok(noHtml(html(m)), c + ' → ' + html(m));
+  }
+  const t = md([{ type: 'table', data: { content: [['<code>a\\|&lt;img src=x onerror=alert(1)&gt;</code>', 'b']] } }]);
+  assert.ok(noHtml(html(t)), t);
+  assert.equal(inlineHtmlToMarkdownLossy('<code>a &lt; b</code>'), 'a < b');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>x &amp;&amp; y</code>'), '`x && y`');
+});
+
+test('adjacent code spans stay separate', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<code>a</code><code>b</code>'), '`a` `b`');
+  assert.equal(inlineHtmlToMarkdownLossy('<i><code>a</code></i><i><code>b</code></i>'), '*`a` `b`*');
+});
+
+test('table pipes: escaped whatever the number of backslashes before them', () => {
+  const t = md([{ type: 'table', data: { content: [['<code>a\\\\|b</code>', 'c']] } }]);
+  assert.equal((html(t).match(/<td>/g) ?? []).length, 2, t);
+  assert.ok(html(t).includes('<code>a\\\\|b</code>'), html(t));
+});
+
+test('file and link titles are decoded once', () => {
+  assert.equal(md([{ type: 'attaches', data: { file: { url: '/f' }, title: 'Report &lt;v2&gt;' } }]), '[Report &lt;v2>](/f)');
+  assert.equal(md([{ type: 'attaches', data: { file: { url: '/f' }, title: '&amp;lt;b&amp;gt;' } }]), '[\\&lt;b\\&gt;](/f)');
 });

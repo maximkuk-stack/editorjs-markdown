@@ -138,7 +138,14 @@ const WRAP: Record<string, string> = { b: '**', strong: '**', i: '*', em: '*', s
 const MAX_INLINE_DEPTH = 32;
 const isSpace = (c: string) => c === ' ' || c === '\t' || c === '\n';
 
+/**
+ * Inline code. A code span is the one place where `<` would go out raw, and some
+ * renderers fail to recognise a span next to other markup (autolinks, `~~`,
+ * adjacent spans, table pipes) — then that `<` becomes HTML. So code with `<`
+ * is written as escaped text: the content is kept, only the code formatting is lost.
+ */
 function codeSpan(text: string): string {
+  if (text.includes('<')) return escapeText(text);
   const fence = '`'.repeat(longestRun(text, '`') + 1);
   const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
   return text ? fence + pad + text + pad + fence : '';
@@ -200,7 +207,11 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
   const top = () => stack[stack.length - 1];
   const flush = (f: Frame) => { if (f.pending) { f.parts.push(f.pending); f.pending = ''; } };
   const body = (f: Frame) => { flush(f); return f.parts.join(''); };
-  const append = (out: string) => { const t = top(); flush(t); if (out) t.parts.push(out); };
+  const glue = (t: Frame, out: string) => {
+    const last = t.parts[t.parts.length - 1];
+    if (last && last.endsWith('`') && out.startsWith('`')) t.parts.push(' '); // `a``b` would be one span
+  };
+  const append = (out: string) => { const t = top(); flush(t); if (out) { glue(t, out); t.parts.push(out); } };
   const emphasis = (inner: string, marker: string) => {
     let s = 0;
     let e = inner.length;
@@ -209,6 +220,7 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     if (s === e) { append(inner); return; }
     const t = top();
     if (s === 0 && t.pending === marker) {
+      glue(t, inner);
       t.parts.push(inner.slice(0, e)); // continue the previous run of the same emphasis
     } else {
       flush(t);
@@ -332,7 +344,9 @@ function table(data: Record<string, any>, ctx: Ctx): string {
   width = Math.min(width, MAX_TABLE_COLUMNS);
   if (!width) return '';
   // text already has `\|`; a pipe inside a code span still needs it in a GFM table
-  const cell = (v: unknown) => inlineHtmlToMarkdownLossy(v, 'line', ctx).replace(/(?<!\\)\|/g, '\\|');
+  // every `|` must be preceded by an odd number of `\` (text already has `\|`; code spans do not)
+  const cell = (v: unknown) => inlineHtmlToMarkdownLossy(v, 'line', ctx)
+    .replace(/(\\*)\|/g, (m, bs: string) => (bs.length % 2 ? m : bs + '\\|'));
   // body rows are not padded to the width (GFM fills missing cells): output stays proportional to input
   const line = (r: unknown[], n: number) => '| ' + Array.from({ length: n }, (_, i) => cell(r[i])).join(' | ') + ' |';
   const head = data.withHeadings ? rows.shift()! : [];
@@ -359,7 +373,7 @@ function image(url: unknown, caption: unknown, ctx: Ctx): string {
 function fileLink(url: unknown, title: unknown, ctx: Ctx): string {
   const u = safeUrl(url, ctx);
   if (!u) return '';
-  return link(escapeText(plain(title)), u);
+  return link(escapeText(str(title)), u); // title is already plain text: no second decode
 }
 
 const ALERT: Record<string, string> = {
