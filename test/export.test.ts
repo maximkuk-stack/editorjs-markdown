@@ -541,3 +541,31 @@ test('table cells with long backslash runs stay linear', () => {
   md([{ type: 'table', data: { content: [['\\'.repeat(1000000)], ['<code>' + '\\'.repeat(500000) + '|</code>']] } }]);
   assert.ok(Date.now() - t < 3000, String(Date.now() - t));
 });
+
+// ───────────── regressions from the sixth review (04.12): escaping sees text across tags ─────────────
+test('a tag between ] and ( does not hide an escaped link from marked', () => {
+  for (const c of ['<a href="/a">[x]<u></u>(javascript:alert(1))</a>', '<a href="/a">[x]<span></span>(javascript:alert(1))</a>',
+    '<a href="/a">[x]<code>(</code>javascript:alert(1))</a>', '<a href="/a">[x]<mark>(javascript:alert(1))</mark></a>',
+    '<a href="/a">![x]<u></u>(data:text/html,a)</a>', '<a href="/a">[]<b></b>(javascript:alert(1))</a>',
+    '<a href="/a"><i>[x]<u></u>(javascript:alert(1))</i></a>']) {
+    for (const doc of [[p(c)], [{ type: 'header', data: { text: c, level: 2 } }],
+      [{ type: 'table', data: { content: [[c]] } }], [{ type: 'quote', data: { text: c } }],
+      [{ type: 'list', data: { style: 'unordered', items: [{ content: c, meta: {}, items: [] }] } }]]) {
+      const out = html(md(doc));
+      assert.ok(noJs(out), c + ' → ' + out);
+    }
+  }
+});
+
+test('escaping across tags without Markdown: &, _ and code written as text', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('&amp;<u></u>lt;b'), '\\&lt;b');
+  assert.equal(inlineHtmlToMarkdownLossy('snake<span>_</span>case'), 'snake_case');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>a\\b</code>'), 'a\\\\b');
+});
+
+test('a URL with | inside a table cell keeps the row intact', () => {
+  const t = md([{ type: 'table', data: { content: [['<a href="https://x/a|b">q</a>', 'c']] } }]);
+  const out = html(t);
+  assert.equal((out.match(/<td>/g) ?? []).length, 2, t);
+  assert.match(out, /href="https:\/\/x\/a(?:\||%7C)b"/);
+});

@@ -111,8 +111,17 @@ function safeUrl(raw: unknown, ctx: Ctx): string | null {
     .replace(/&/g, '&amp;');
 }
 
+/**
+ * `\]` (a text bracket: odd number of `\` before it) followed by `(`: marked reads
+ * an escaped `[x](url)` inside a link label as a nested link. Escape that `(`.
+ * Run on assembled output, so tags between `]` and `(` cannot hide the pair.
+ */
+function guardBracketParen(md: string): string {
+  return md.replace(/(?<!\\)(\\+)\]\(/g, (m, bs: string) => (bs.length % 2 ? bs + ']\\(' : m));
+}
+
 function link(text: string, url: string): string {
-  const label = text.replace(/\s+/g, ' ').trim();
+  const label = guardBracketParen(text.replace(/\s+/g, ' ').trim());
   return '[' + (label || escapeText(url.replace(/&amp;/g, '&'))) + '](' + url + ')';
 }
 
@@ -204,19 +213,29 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
   const c: Ctx = ctx ?? newCtx({});
   const source = stripHidden(str(html));
   // `pending`: closing marker of the last emphasis, held back so <i>a</i><i>b</i> becomes *ab*, not *a**b*
-  type Frame = { tag: string; parts: string[]; href: string | null; pending: string };
-  const frame = (tag: string, href: string | null): Frame => ({ tag, parts: [], href, pending: '' });
+  // `raw`: decoded text not yet escaped. Tags without Markdown (span, u, mark…) do not split it, so
+  // escaping sees `]` + `(`, `&` + `lt;` etc. together even when such a tag stood between them.
+  type Frame = { tag: string; parts: string[]; raw: string[]; href: string | null; pending: string };
+  const frame = (tag: string, href: string | null): Frame => ({ tag, parts: [], raw: [], href, pending: '' });
   const stack: Frame[] = [frame('', null)];
   const open = new Map<string, number>();
   let code: string[] | null = null; // text of the open <code>, if any
   const top = () => stack[stack.length - 1];
   const flush = (f: Frame) => { if (f.pending) { f.parts.push(f.pending); f.pending = ''; } };
-  const body = (f: Frame) => { flush(f); return f.parts.join(''); };
+  const flushRaw = (f: Frame) => {
+    if (!f.raw.length) return;
+    const out = escapeText(f.raw.join(''));
+    f.raw = [];
+    glue(f, out);
+    f.parts.push(out);
+  };
+  const body = (f: Frame) => { flushRaw(f); flush(f); return f.parts.join(''); };
+  const rawText = (t: string) => { const f = top(); flush(f); f.raw.push(t); };
   const glue = (t: Frame, out: string) => {
     const last = t.parts[t.parts.length - 1];
     if (last && last.endsWith('`') && out.startsWith('`')) t.parts.push(' '); // `a``b` would be one span
   };
-  const append = (out: string) => { const t = top(); flush(t); if (out) { glue(t, out); t.parts.push(out); } };
+  const append = (out: string) => { const t = top(); flushRaw(t); flush(t); if (out) { glue(t, out); t.parts.push(out); } };
   const emphasis = (inner: string, marker: string) => {
     let s = 0;
     let e = inner.length;
@@ -224,6 +243,7 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     while (e > s && isSpace(inner[e - 1])) e--;
     if (s === e) { append(inner); return; }
     const t = top();
+    flushRaw(t);
     if (s === 0 && t.pending === marker) {
       glue(t, inner);
       t.parts.push(inner.slice(0, e)); // continue the previous run of the same emphasis
@@ -238,12 +258,18 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     if (!raw) return;
     const t = decodeEntities(raw).replace(/\r\n?|\n/g, ' ');
     if (code !== null) { code.push(t); return; }
-    append(escapeText(t));
+    rawText(t);
   };
   const close = () => {
     const f = stack.pop()!;
     open.set(f.tag, (open.get(f.tag) ?? 1) - 1);
-    if (f.tag === 'code') { const t = (code ?? []).join(''); code = null; append(codeSpan(t)); return; }
+    if (f.tag === 'code') {
+      const t = (code ?? []).join('');
+      code = null;
+      if (CODE_SAFE.test(t)) append(codeSpan(t));
+      else rawText(t); // code that could form markup is plain text, escaped together with its neighbours
+      return;
+    }
     const inner = body(f);
     if (f.tag === 'a') append(f.href ? link(inner, f.href) : inner);
     // <s><s>x</s></s> would give ~~~~ (a code fence); the outer markers already cover it
@@ -283,6 +309,7 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     if (/^(?:area|base|col|embed|hr|input|link|meta|source|track|wbr)$/.test(name)) continue;
     if (stack.length > MAX_INLINE_DEPTH) continue;
     if (name === 'a' && open.get('a')) continue; // links cannot nest
+    if (name !== 'a' && name !== 'code' && !has(WRAP, name)) continue; // no Markdown for it: keep its text only
     let href: string | null = null;
     if (name === 'a') {
       const h = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag[3]);
@@ -294,7 +321,7 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
   }
   text(source.slice(from));
   while (stack.length > 1) close();
-  const lines = body(stack[0]).replace(/[ \t]+/g, ' ').split('\\\n').map((l) => l.trim());
+  const lines = guardBracketParen(body(stack[0])).replace(/[ \t]+/g, ' ').split('\\\n').map((l) => l.trim());
   let s = 0;
   let e = lines.length;
   while (s < e && !lines[s]) s++;
