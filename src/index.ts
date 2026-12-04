@@ -331,3 +331,6 @@ export function isMarkdownConvertible(md: string): boolean {
 export function isBlocksConvertible(doc: OutputData): boolean {
   try { blocksToMarkdown(doc); return true; } catch { return false; }
 }
+
+export { exportMarkdown, inlineHtmlToMarkdownLossy } from './export';
+export type { ExportOptions, ExportResult } from './export';

@@ -92,6 +92,8 @@ The renderer joins consecutive plain lines with `\n` — show its output in a co
 | `normalizeMarkdown(md): string` | Canonical form: CRLF → LF, trailing whitespace removed, `*` bullet → `-`, `1)` → `1.` |
 | `inlineHtmlToMarkdown(html): string` | One piece of Editor.js inline HTML → Markdown |
 | `renderMarkdown(md): string` | The dialect renderer (oracle) → HTML |
+| `exportMarkdown(doc, options?)` | Lossy export for reading → `{ markdown, unsupported }`, never throws on content |
+| `inlineHtmlToMarkdownLossy(html, mode?)` | Inline part of the export; `mode: 'line'` turns `<br>` into a space |
 | `NotConvertibleError` | Extends `RangeError`; message `"… is not convertible"` |
 | `Block`, `ListItem`, `OutputData` | TypeScript types |
 
@@ -104,6 +106,36 @@ The renderer joins consecutive plain lines with `\n` — show its output in a co
 ## Limitations
 
 This is a deliberately small dialect, not a general Markdown converter. Not supported: headings, quotes, images, `[text](url)` links, nested lists, checklists, tables without a header row. Such input throws `NotConvertibleError` — or, for constructs the dialect simply shows as text (e.g. `# heading`), stays plain text in a paragraph.
+
+## Export for reading (lossy)
+
+`blocksToMarkdown` refuses anything it cannot round-trip. When you only need Markdown to read, download or feed to an AI, use `exportMarkdown`: it never throws on content and gives every block its closest Markdown form.
+
+```ts
+import { exportMarkdown } from '@maximkuk-stack/editorjs-markdown';
+
+const { markdown, unsupported } = exportMarkdown(await editor.save(), {
+  baseUrl: 'https://kb.example',                 // for relative links and images
+  placeholder: (type) => `> [${type} block is not exported]`, // default: <!-- editorjs: type -->
+});
+```
+
+| Editor.js block | Markdown |
+| --- | --- |
+| `paragraph` | text; `<b>`, `<i>`, `<s>`, `<code>`, `<a href>` → Markdown, other tags keep their text, `<br>` → hard break |
+| `header` | `#` … `######` |
+| `list` (1.x and 2.x: unordered, ordered with `start`, checklist, nested), `checklist` | `-`, `1.`, `- [x]` |
+| `quote` | `> text` + `— caption` |
+| `warning`, `alert` | GFM callout `> [!WARNING]`, `> [!NOTE]` … |
+| `code`, `mermaid` | fenced code block |
+| `table` | GFM table (empty header row when `withHeadings` is false) |
+| `delimiter` | `---` |
+| `image`, `simpleImage`, `drawio`, `gallery` | `![caption](url)` |
+| `video`, `attaches`, `embed`, `iframe`, `linkTool`, `snippet` | `[title](url)` |
+| `columns`, `spoiler` | inner blocks, flattened (spoiler title in bold) |
+| anything else | placeholder, type added to `unsupported` |
+
+Text is escaped so it stays text (`1. x`, `# x`, `*`, `[`…), `javascript:`/`data:`/`vbscript:`/`file:` URLs are dropped, `<script>`/`<style>` content is removed. The export is one-way: `markdownToBlocks` will not give the same document back.
 
 ## License
 

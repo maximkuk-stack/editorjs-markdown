@@ -1,0 +1,233 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { marked } from 'marked';
+import { exportMarkdown, inlineHtmlToMarkdownLossy } from '../src/index';
+
+const md = (blocks: unknown[], opts = {}) => exportMarkdown({ blocks }, opts).markdown;
+const p = (text: string) => ({ type: 'paragraph', data: { text } });
+const html = (s: string) => marked.parse(s, { async: false, gfm: true }) as string;
+
+// ───────────── inline ─────────────
+const inline: Array<[string, string]> = [
+  ['', ''],
+  ['Привет <b>мир</b>', 'Привет **мир**'],
+  ['<strong>a</strong> <em>b</em> <i>c</i> <s>d</s>', '**a** *b* *c* ~~d~~'],
+  ['<b> отступ </b>x', ' **отступ** x'.trim()],
+  ['<b></b>пусто', 'пусто'],
+  ['<a href="https://x.ru/a_b">ссылка</a>', '[ссылка](https://x.ru/a_b)'],
+  ['<a href="https://x.ru">с <b>жирным</b></a>', '[с **жирным**](https://x.ru)'],
+  ['<a href="javascript:alert(1)">клик</a>', 'клик'],
+  ['<a href="  JaVaScRiPt:alert(1)">клик</a>', 'клик'],
+  ['<a href="data:text/html,x">клик</a>', 'клик'],
+  ['<a>без href</a>', 'без href'],
+  ['<a href="https://x.ru/a b(c)">t</a>', '[t](https://x.ru/a%20b%28c%29)'],
+  ['<code>a*b</code>', '`a*b`'],
+  ['<code>a`b</code>', '``a`b``'],
+  ['<code>&lt;div&gt;</code>', '`<div>`'],
+  ['<code><b>x</b></code>', '`x`'],
+  ['<u>подчёркнутый</u> <mark>маркер</mark> <span style="color:red">цвет</span>', 'подчёркнутый маркер цвет'],
+  ['<font color="red">старый</font>', 'старый'],
+  ['a<br>b', 'a\\\nb'],
+  ['a<br/><br>b', 'a\\\n\\\nb'],
+  ['<br>a<br>', 'a'],
+  ['2 * 3 = [6]', '2 \\* 3 = \\[6\\]'],
+  ['snake_case и _курсив_', 'snake_case и \\_курсив\\_'],
+  ['&lt;script&gt;alert(1)&lt;/script&gt;', '\\<script>alert(1)\\</script>'],
+  ['<script>alert(1)</script>текст', 'текст'],
+  ['<style>p{}</style>текст', 'текст'],
+  ['a&nbsp;b &amp; c &#169; &#x41;', 'a b & c © A'],
+  ['&unknown; &#0;', '&unknown; &#0;'],
+  ['# не заголовок', '\\# не заголовок'],
+  ['## тоже', '\\## тоже'],
+  ['- не список', '\\- не список'],
+  ['1. не нумерация', '1\\. не нумерация'],
+  ['> не цитата', '\\> не цитата'],
+  ['---', '\\---'],
+  ['<b>незакрытый', '**незакрытый**'],
+  ['лишний</b> тег', 'лишний тег'],
+  ['<!-- комментарий -->текст', 'текст'],
+  ['<img src="https://x.ru/i.png">', '![](https://x.ru/i.png)'],
+  ['<img src="javascript:x">', ''],
+  ['строка\nс переводом', 'строка с переводом'],
+];
+for (const [src, want] of inline) {
+  test('inline: ' + JSON.stringify(src), () => assert.equal(inlineHtmlToMarkdownLossy(src), want));
+}
+
+test('inline line mode: <br> becomes a space', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('a<br>b', 'line'), 'a b');
+});
+
+// ───────────── blocks ─────────────
+test('header levels, clamped', () => {
+  assert.equal(md([{ type: 'header', data: { text: 'Раздел', level: 2 } }]), '## Раздел');
+  assert.equal(md([{ type: 'header', data: { text: 'X', level: 9 } }]), '###### X');
+  assert.equal(md([{ type: 'header', data: { text: 'X', level: 0 } }]), '## X');
+  assert.equal(md([{ type: 'header', data: { text: 'a<br>b', level: 1 } }]), '# a b');
+  assert.equal(md([{ type: 'header', data: { text: '', level: 1 } }]), '');
+});
+
+test('blocks are separated by a blank line, empty ones are skipped', () => {
+  assert.equal(md([p('a'), p(''), p('<br>'), p('b')]), 'a\n\nb');
+});
+
+test('list 2.x: unordered, ordered with start, nested', () => {
+  const items = [
+    { content: 'один', meta: {}, items: [{ content: 'вложенный', meta: {}, items: [] }] },
+    { content: 'два', meta: {}, items: [] },
+  ];
+  assert.equal(md([{ type: 'list', data: { style: 'unordered', meta: {}, items } }]), '- один\n  - вложенный\n- два');
+  assert.equal(md([{ type: 'list', data: { style: 'ordered', meta: { start: 9 }, items } }]),
+    '9. один\n   1. вложенный\n10. два');
+});
+
+test('list 1.x string items and checklist style', () => {
+  assert.equal(md([{ type: 'list', data: { style: 'ordered', items: ['a', 'b'] } }]), '1. a\n2. b');
+  assert.equal(md([{ type: 'list', data: { style: 'checklist', meta: {}, items: [
+    { content: 'готово', meta: { checked: true }, items: [] },
+    { content: 'нет', meta: { checked: false }, items: [] },
+  ] } }]), '- [x] готово\n- [ ] нет');
+  assert.equal(md([{ type: 'checklist', data: { items: [{ text: 'a', checked: true }, { text: 'b' }] } }]),
+    '- [x] a\n- [ ] b');
+});
+
+test('list item with a line break keeps the continuation indented', () => {
+  assert.equal(md([{ type: 'list', data: { style: 'unordered', items: [{ content: 'a<br>b', meta: {}, items: [] }] } }]),
+    '- a\\\n  b');
+  const out = html(md([{ type: 'list', data: { style: 'unordered', items: [{ content: 'a<br>b', meta: {}, items: [] }] } }]));
+  assert.match(out, /<li>a<br>\s*b<\/li>/);
+});
+
+test('quote with caption, warning and alert as GFM callouts', () => {
+  assert.equal(md([{ type: 'quote', data: { text: 'Цитата', caption: 'Автор', alignment: 'left' } }]),
+    '> Цитата\n>\n> — Автор');
+  assert.equal(md([{ type: 'warning', data: { title: 'Важно', message: 'Не <b>удалять</b>' } }]),
+    '> [!WARNING]\n> **Важно**\n> Не **удалять**');
+  assert.equal(md([{ type: 'alert', data: { type: 'danger', message: 'Стоп' } }]), '> [!CAUTION]\n> Стоп');
+  assert.equal(md([{ type: 'alert', data: { type: 'что-то', message: 'x' } }]), '> [!NOTE]\n> x');
+});
+
+test('code: language from language or languageCode, fence longer than content', () => {
+  assert.equal(md([{ type: 'code', data: { code: 'echo 1\n', languageCode: 'bash' } }]), '```bash\necho 1\n```');
+  assert.equal(md([{ type: 'code', data: { code: 'a', language: 'js"><x' } }]), '```jsx\na\n```');
+  assert.equal(md([{ type: 'code', data: { code: '```\ninner\n```' } }]), '````\n```\ninner\n```\n````');
+  assert.equal(md([{ type: 'mermaid', data: { code: 'graph TD; A-->B', caption: '' } }]), '```mermaid\ngraph TD; A-->B\n```');
+});
+
+test('table with and without headings, pipes escaped, ragged rows padded', () => {
+  assert.equal(md([{ type: 'table', data: { withHeadings: true, content: [['Имя', 'a|b'], ['Иван']] } }]),
+    '| Имя | a\\|b |\n| --- | --- |\n| Иван |  |');
+  assert.equal(md([{ type: 'table', data: { withHeadings: false, content: [['1', '2']] } }]),
+    '|  |  |\n| --- | --- |\n| 1 | 2 |');
+  assert.equal(md([{ type: 'table', data: { content: [] } }]), '');
+  const out = html(md([{ type: 'table', data: { withHeadings: true, content: [['H'], ['a<br>b']] } }]));
+  assert.match(out, /<td>a b<\/td>/);
+});
+
+test('media: image, drawio, gallery, video, attaches, embed, iframe, snippet, linkTool', () => {
+  assert.equal(md([{ type: 'image', data: { file: { url: 'https://x.ru/a.png' }, caption: 'Схема [1]' } }]),
+    '![Схема \\[1\\]](https://x.ru/a.png)');
+  assert.equal(md([{ type: 'image', data: { file: { url: 'javascript:x' } } }]), '');
+  assert.equal(md([{ type: 'drawio', data: { file: { url: '/f/d.svg' } } }], { baseUrl: 'https://kb.ru/' }),
+    '![](https://kb.ru/f/d.svg)');
+  assert.equal(md([{ type: 'gallery', data: { files: [{ url: 'https://x/1.png' }, { file: { url: 'https://x/2.png' } }] } }]),
+    '![](https://x/1.png)\n\n![](https://x/2.png)');
+  assert.equal(md([{ type: 'gallery', data: { urls: ['https://x/1.png'] } }]), '![](https://x/1.png)');
+  assert.equal(md([{ type: 'video', data: { file: { url: 'https://x/v.mp4' }, caption: 'Обзор' } }]), '[Обзор](https://x/v.mp4)');
+  assert.equal(md([{ type: 'video', data: { file: { url: 'https://x/v.mp4' } } }]), '[video](https://x/v.mp4)');
+  assert.equal(md([{ type: 'attaches', data: { file: { url: 'https://x/f.pdf', name: 'f.pdf' }, title: '' } }]),
+    '[f.pdf](https://x/f.pdf)');
+  assert.equal(md([{ type: 'embed', data: { service: 'youtube', source: 'https://youtu.be/1', embed: 'https://y/1' } }]),
+    '[youtube](https://youtu.be/1)');
+  assert.equal(md([{ type: 'iframe', data: { url: 'https://x/frame', caption: 'Карта' } }]), '[Карта](https://x/frame)');
+  assert.equal(md([{ type: 'snippet', data: { articleUrl: '/kb/1', articleTitle: 'Статья_1' } }]), '[Статья_1](/kb/1)');
+  assert.equal(md([{ type: 'linkTool', data: { link: 'https://x', meta: { title: 'X' } } }]), '[X](https://x)');
+});
+
+test('baseUrl leaves absolute, mailto and anchors alone', () => {
+  const o = { baseUrl: 'https://kb.ru' };
+  assert.equal(md([p('<a href="https://a.ru">a</a> <a href="mailto:x@y.ru">m</a> <a href="#h">h</a> <a href="p">r</a>')], o),
+    '[a](https://a.ru) [m](mailto:x@y.ru) [h](#h) [r](https://kb.ru/p)');
+});
+
+test('columns and spoiler are flattened recursively', () => {
+  const doc = [
+    { type: 'columns', data: { cols: [{ blocks: [p('лево')] }, { blocks: [p('право')] }] } },
+    { type: 'spoiler', data: { title: 'Подробнее', items: { blocks: [p('скрыто')] } } },
+  ];
+  assert.equal(md(doc), 'лево\n\nправо\n\n**Подробнее**\n\nскрыто');
+});
+
+test('deep nesting stops at a placeholder instead of recursing forever', () => {
+  let b: any = p('дно');
+  for (let i = 0; i < 40; i++) b = { type: 'columns', data: { cols: [{ blocks: [b] }] } };
+  const r = exportMarkdown({ blocks: [b] });
+  assert.deepEqual(r.unsupported, ['columns']);
+  assert.ok(!r.markdown.includes('дно'));
+});
+
+test('unsupported blocks: default HTML comment, custom placeholder, unique list', () => {
+  const r = exportMarkdown({ blocks: [{ type: 'chart', data: {} }, p('x'), { type: 'chart', data: {} }, { data: {} }] });
+  assert.equal(r.markdown, '<!-- editorjs: chart -->\n\nx\n\n<!-- editorjs: chart -->\n\n<!-- editorjs: unknown -->');
+  assert.deepEqual(r.unsupported, ['chart', 'unknown']);
+  const r2 = exportMarkdown({ blocks: [{ type: 'chart', data: {} }] }, { placeholder: (t) => '> [Блок «' + t + '»]' });
+  assert.equal(r2.markdown, '> [Блок «chart»]');
+  const r3 = exportMarkdown({ blocks: [{ type: 'chart', data: {} }, p('x')] }, { placeholder: () => '' });
+  assert.equal(r3.markdown, 'x');
+  assert.equal(exportMarkdown({ blocks: [{ type: 'x-->y', data: {} }] }).markdown, '<!-- editorjs: xy -->');
+});
+
+test('input: JSON string, bad JSON, null, bare array, garbage blocks', () => {
+  assert.equal(exportMarkdown(JSON.stringify({ blocks: [p('a')] })).markdown, 'a');
+  assert.equal(exportMarkdown('{не json').markdown, '');
+  assert.equal(exportMarkdown(null).markdown, '');
+  assert.equal(exportMarkdown([p('a')]).markdown, 'a');
+  assert.equal(exportMarkdown({ blocks: [null, 1, 'x', p('b'), { type: 'paragraph' }] }).markdown, 'b');
+});
+
+test('rendered output: escaped text stays text, no raw HTML or javascript links', () => {
+  const doc = [
+    p('1. не список <b>а</b> # и &lt;img src=x onerror=alert(1)&gt;'),
+    p('<a href="javascript:alert(1)">клик</a>'),
+    { type: 'header', data: { text: '<img src=x onerror=alert(1)>Заголовок', level: 2 } },
+  ];
+  const out = html(md(doc));
+  assert.ok(!/<img[^>]*onerror|<ol|javascript:/i.test(out), out);
+  assert.match(out, /<p>1\. не список <strong>а<\/strong>/);
+});
+
+// ───────────── never throws ─────────────
+test('fuzz: 20 000 random documents never throw and never emit javascript: links', () => {
+  let seed = 7;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  const pieces = ['<b>', '</b>', '<i>', '</i>', '<a href="https://x.ru">', '<a href="javascript:x">', '</a>', '<code>',
+    '</code>', '<br>', '&lt;', '&amp;', '*', '_', '`', '[', ']', '|', '#', '- ', '1. ', '\n', ' ', 'текст', '<u>', '</u>',
+    '<script>', '</script>', '<!--', '-->', '"', "'", '<', '>', '\\'];
+  const text = () => Array.from({ length: rnd(12) }, () => pieces[rnd(pieces.length)]).join('');
+  const types = ['paragraph', 'header', 'list', 'quote', 'warning', 'alert', 'code', 'table', 'image', 'columns',
+    'spoiler', 'checklist', 'gallery', 'embed', 'chart', 'raw', ''];
+  const anyVal = (): unknown => [text(), null, 42, [], {}, [text()], { url: text() }][rnd(7)];
+  for (let i = 0; i < 20000; i++) {
+    const blocks = Array.from({ length: rnd(5) }, () => {
+      const type = types[rnd(types.length)];
+      return { type, data: {
+        text: text(), level: anyVal(), style: ['ordered', 'unordered', 'checklist', 5][rnd(4)],
+        items: rnd(2) ? [{ content: text(), meta: {}, items: [{ content: text(), meta: {}, items: [] }] }, text()] : anyVal(),
+        content: rnd(2) ? [[text(), text()], [text()]] : anyVal(), withHeadings: rnd(2) === 1,
+        code: text(), message: text(), title: text(), caption: text(), file: { url: text() }, files: anyVal(),
+        cols: rnd(2) ? [{ blocks: [{ type: 'paragraph', data: { text: text() } }] }] : anyVal(),
+      } };
+    });
+    const r = exportMarkdown({ blocks });
+    assert.equal(typeof r.markdown, 'string');
+    assert.ok(!/\]\(\s*javascript:/i.test(r.markdown), r.markdown);
+  }
+});
+
+test('deeply nested list stops at the depth limit', () => {
+  let item: any = { content: 'дно', meta: {}, items: [] };
+  for (let i = 0; i < 40; i++) item = { content: 'у' + i, meta: {}, items: [item] };
+  const out = md([{ type: 'list', data: { style: 'unordered', items: [item] } }]);
+  assert.equal(out.split('\n').length, 17);
+  assert.ok(!out.includes('дно'));
+});
