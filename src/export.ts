@@ -71,6 +71,7 @@ function escapeText(text: string): string {
     // an entity, not `\<`: a GFM autolink would swallow the backslash and leave a raw `<`
     .replace(/<(?![\s\d=])/g, '&lt;')
     .replace(/!(?=\\\[|$)/g, '\\!')
+    .replace(/\\\]\(/g, '\\]\\(') // marked turns an escaped [x](url) inside a link label into a link
     .replace(/_/g, (u, i: number, all: string) => (WORD.test(all[i - 1] ?? '') && WORD.test(all[i + 1] ?? '') ? u : '\\_'));
 }
 
@@ -139,13 +140,17 @@ const MAX_INLINE_DEPTH = 32;
 const isSpace = (c: string) => c === ' ' || c === '\t' || c === '\n';
 
 /**
- * Inline code. A code span is the one place where `<` would go out raw, and some
- * renderers fail to recognise a span next to other markup (autolinks, `~~`,
- * adjacent spans, table pipes) — then that `<` becomes HTML. So code with `<`
- * is written as escaped text: the content is kept, only the code formatting is lost.
+ * Inline code. Some renderers fail to recognise a code span next to other markup
+ * (autolinks, `~~`, `**`, adjacent spans, table pipes); its content is then read
+ * as Markdown. So a span is written only for content that cannot form markup
+ * (allow-list below); other code is written as escaped text — the content is
+ * kept, only the code formatting is lost.
  */
+// no `<`, brackets, parens, backticks, `\` or `|`: even read as Markdown it cannot become HTML, a link or a table
+const CODE_SAFE = /^[\p{L}\p{N}\p{Zs} .,:;=+\-/@%#'"?{}$^&*_~!]*$/u;
+
 function codeSpan(text: string): string {
-  if (text.includes('<')) return escapeText(text);
+  if (!CODE_SAFE.test(text)) return escapeText(text);
   const fence = '`'.repeat(longestRun(text, '`') + 1);
   const pad = text.startsWith('`') || text.endsWith('`') ? ' ' : '';
   return text ? fence + pad + text + pad + fence : '';
@@ -346,7 +351,7 @@ function table(data: Record<string, any>, ctx: Ctx): string {
   // text already has `\|`; a pipe inside a code span still needs it in a GFM table
   // every `|` must be preceded by an odd number of `\` (text already has `\|`; code spans do not)
   const cell = (v: unknown) => inlineHtmlToMarkdownLossy(v, 'line', ctx)
-    .replace(/(\\*)\|/g, (m, bs: string) => (bs.length % 2 ? m : bs + '\\|'));
+    .replace(/(?<!\\)(\\*)\|/g, (m, bs: string) => (bs.length % 2 ? m : bs + '\\|')); // lookbehind: linear on long `\` runs
   // body rows are not padded to the width (GFM fills missing cells): output stays proportional to input
   const line = (r: unknown[], n: number) => '| ' + Array.from({ length: n }, (_, i) => cell(r[i])).join(' | ') + ' |';
   const head = data.withHeadings ? rows.shift()! : [];

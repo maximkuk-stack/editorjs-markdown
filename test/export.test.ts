@@ -22,7 +22,7 @@ const inline: Array<[string, string]> = [
   ['<a>без href</a>', 'без href'],
   ['<a href="https://x.ru/a b(c)">t</a>', '[t](https://x.ru/a%20b%28c%29)'],
   ['<code>a*b</code>', '`a*b`'],
-  ['<code>a`b</code>', '``a`b``'],
+  ['<code>a`b</code>', 'a\\`b'],
   ['<code>&lt;div&gt;</code>', '&lt;div>'],
   ['<code><b>x</b></code>', '`x`'],
   ['<u>подчёркнутый</u> <mark>маркер</mark> <span style="color:red">цвет</span>', 'подчёркнутый маркер цвет'],
@@ -277,7 +277,7 @@ test('big inputs do not throw (no spread into Math.max)', () => {
   const rows = Array.from({ length: 200000 }, () => ['a']);
   assert.equal(md([{ type: 'table', data: { withHeadings: true, content: rows } }]).split('\n').length, 200001);
   assert.ok(md([{ type: 'code', data: { code: '```\n'.repeat(200000) } }]).startsWith('````\n'));
-  assert.ok(inlineHtmlToMarkdownLossy('<code>' + '`a'.repeat(200000) + '</code>').startsWith('``'));
+  assert.ok(inlineHtmlToMarkdownLossy('<code>' + '`a'.repeat(200000) + '</code>').startsWith('\\`a'));
 });
 
 test('hostile inline input stays linear', () => {
@@ -318,7 +318,7 @@ test('adjacent list blocks stay separate lists', () => {
 
 test('quote caption is escaped, code span pads edge backticks', () => {
   assert.equal(md([{ type: 'quote', data: { text: 'q', caption: '*a* [b]' } }]), '> q\n>\n> — \\*a\\* \\[b\\]');
-  assert.equal(inlineHtmlToMarkdownLossy('<code>`x`</code>'), '`` `x` ``');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>`x`</code>'), '\\`x\\`');
 });
 
 test('a stray closing tag does not close the open ones', () => {
@@ -464,7 +464,7 @@ test('list inside a titled spoiler is separated from the next list; pipe in a co
   const out = html(md([{ type: 'spoiler', data: { title: 'T', items: { blocks: [ul('a')] } } }, ul('b')]));
   assert.equal((out.match(/<ul>/g) ?? []).length, 2, out);
   const t = md([{ type: 'table', data: { withHeadings: true, content: [['h'], ['<code>a|b</code>']] } }]);
-  assert.equal(t.split('\n')[2], '| `a\\|b` |');
+  assert.equal(t.split('\n')[2], '| a\\|b |');
   assert.equal((html(t).match(/<td>/g) ?? []).length, 1);
 });
 
@@ -502,10 +502,42 @@ test('adjacent code spans stay separate', () => {
 test('table pipes: escaped whatever the number of backslashes before them', () => {
   const t = md([{ type: 'table', data: { content: [['<code>a\\\\|b</code>', 'c']] } }]);
   assert.equal((html(t).match(/<td>/g) ?? []).length, 2, t);
-  assert.ok(html(t).includes('<code>a\\\\|b</code>'), html(t));
+  assert.ok(html(t).includes('<td>a\\\\|b</td>'), html(t));
 });
 
 test('file and link titles are decoded once', () => {
   assert.equal(md([{ type: 'attaches', data: { file: { url: '/f' }, title: 'Report &lt;v2&gt;' } }]), '[Report &lt;v2>](/f)');
   assert.equal(md([{ type: 'attaches', data: { file: { url: '/f' }, title: '&amp;lt;b&amp;gt;' } }]), '[\\&lt;b\\&gt;](/f)');
+});
+
+
+// ───────────── regressions from the fifth review (04.12) ─────────────
+const noJs = (out: string) => !/href="\s*(?:javascript|data|vbscript):/i.test(out) && noHtml(out);
+
+test('text that looks like a link inside a link label stays text', () => {
+  for (const doc of [[{ type: 'linkTool', data: { link: 'https://a/', meta: { title: '[x](javascript:alert(1))' } } }],
+    [{ type: 'attaches', data: { file: { url: 'https://a/' }, title: '[x](javascript:alert(1))' } }],
+    [p('<a href="https://a/">[x](javascript:alert(1))</a>')], [p('[x](data:text/html,x) и ![i](javascript:x)')]]) {
+    const out = html(md(doc));
+    assert.ok(noJs(out), JSON.stringify(doc) + ' → ' + out);
+  }
+});
+
+test('inline code: a span only for content that cannot form markup', () => {
+  for (const c of ['<s>a<code>~~[x](javascript:alert(1))</code></s>', 'https://a/<code> [x](javascript:alert(1))</code>',
+    'www.a.b<code>[x](javascript:alert(1))</code>', '<b><code>\\</code></b><code>**[x](javascript:alert(1))</code>',
+    '<code>![i](javascript:x)</code>']) {
+    const out = html(md([p(c)]));
+    assert.ok(noJs(out), c + ' → ' + out);
+  }
+  assert.equal(inlineHtmlToMarkdownLossy('<code>git log --oneline</code>'), '`git log --oneline`');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>snake_case ~/dir a*b x && y</code>'), '`snake_case ~/dir a*b x && y`');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>fn(x)</code>'), 'fn(x)');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>arr[0]</code>'), 'arr\\[0\\]');
+});
+
+test('table cells with long backslash runs stay linear', () => {
+  const t = Date.now();
+  md([{ type: 'table', data: { content: [['\\'.repeat(1000000)], ['<code>' + '\\'.repeat(500000) + '|</code>']] } }]);
+  assert.ok(Date.now() - t < 3000, String(Date.now() - t));
 });
