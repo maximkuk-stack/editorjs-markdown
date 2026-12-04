@@ -36,7 +36,7 @@ const inline: Array<[string, string]> = [
   ['<script>alert(1)</script>текст', 'текст'],
   ['<style>p{}</style>текст', 'текст'],
   ['a&nbsp;b &amp; c &#169; &#x41;', 'a b & c © A'],
-  ['&unknown; &#0;', '&unknown; &#0;'],
+  ['&unknown; &#0;', '\\&unknown; \\&#0;'],
   ['# не заголовок', '\\# не заголовок'],
   ['## тоже', '\\## тоже'],
   ['- не список', '\\- не список'],
@@ -174,7 +174,7 @@ test('unsupported blocks: default HTML comment, custom placeholder, unique list'
   assert.equal(r2.markdown, '> [Блок «chart»]');
   const r3 = exportMarkdown({ blocks: [{ type: 'chart', data: {} }, p('x')] }, { placeholder: () => '' });
   assert.equal(r3.markdown, 'x');
-  assert.equal(exportMarkdown({ blocks: [{ type: 'x-->y', data: {} }] }).markdown, '<!-- editorjs: xy -->');
+  assert.equal(exportMarkdown({ blocks: [{ type: 'x-->y', data: {} }] }).markdown, '<!-- editorjs: x--y -->');
 });
 
 test('input: JSON string, bad JSON, null, bare array, garbage blocks', () => {
@@ -228,6 +228,99 @@ test('deeply nested list stops at the depth limit', () => {
   let item: any = { content: 'дно', meta: {}, items: [] };
   for (let i = 0; i < 40; i++) item = { content: 'у' + i, meta: {}, items: [item] };
   const out = md([{ type: 'list', data: { style: 'unordered', items: [item] } }]);
-  assert.equal(out.split('\n').length, 17);
+  assert.equal(out.split('\n').length, 18);
   assert.ok(!out.includes('дно'));
+  assert.match(out, /<!-- editorjs: list -->$/);
+});
+
+
+// ───────────── regressions from the independent review (04.12) ─────────────
+const parse5Like = (h: string) => /<(?:img|svg|iframe|script)\b|<[^>]*\son[a-z]+\s*=|(?:href|src)\s*=\s*"\s*(?:javascript|vbscript|data):/i.test(h);
+
+test('encoded dangerous schemes are dropped from links and images', () => {
+  const hrefs = ['&#106avascript:alert(1)', 'javascript&colon;alert(1)', 'javascript&#58alert(1)', '&Tab;javascript:alert(1)',
+    'java&NewLine;script:alert(1)', '&amp;#106;avascript:alert(1)', 'javascript\\:alert(1)', 'jav\tascript:alert(1)',
+    ' \u0001javascript:alert(1)', 'JaVaScRiPt:alert(1)', '&#x6A;avascript:alert(1)', 'vbscript:x', 'data:text/html,x',
+    'file:///etc/passwd', 'foo:bar'];
+  for (const h of hrefs) {
+    const a = md([p('<a href="' + h + '">x</a>'), p('<img src="' + h + '">'), { type: 'attaches', data: { file: { url: h }, title: 't' } }]);
+    const out = html(a);
+    assert.ok(!/href="[^"]*:/i.test(out.replace(/href="https?:/g, '')), h + ' → ' + out);
+    assert.ok(!parse5Like(out), h + ' → ' + out);
+  }
+});
+
+test('URL with & and \\ renders back to the same URL', () => {
+  const out = md([p('<a href="https://x.ru/a?b=1&amp;c=&#106;&amp;d=\\e">t</a>')]);
+  assert.equal(out, '[t](https://x.ru/a?b=1&amp;c=j&amp;d=%5Ce)');
+  assert.match(html(out), /href="https:\/\/x\.ru\/a\?b=1&amp;c=j&amp;d=%5Ce"/);
+});
+
+test('&lt; split by a dropped tag or comment never becomes raw HTML', () => {
+  for (const t of ['<b></b>', '<!--x-->', '<span>', '<u></u>', '<i></i>', '<a>', '<script></script>']) {
+    for (const tail of ['img src=x onerror=alert(1)&gt;', 'svg onload=alert(1)&gt;', 'iframe src=javascript:x&gt;']) {
+      const out = html(md([p('&lt;' + t + tail)]));
+      assert.ok(!parse5Like(out), t + tail + ' → ' + out);
+    }
+  }
+});
+
+test('hostile block type cannot close the placeholder comment', () => {
+  for (const type of ['x --!><img src=x onerror=alert(1)>', '---->><img src=x onerror=alert(1)>', 'a\n-->b']) {
+    const r = exportMarkdown({ blocks: [{ type, data: {} }] });
+    assert.ok(!parse5Like(html(r.markdown)), r.markdown);
+    assert.match(r.markdown, /^<!-- editorjs: [\w.:-]* -->$/);
+  }
+});
+
+test('big inputs do not throw (no spread into Math.max)', () => {
+  const rows = Array.from({ length: 200000 }, () => ['a']);
+  assert.equal(md([{ type: 'table', data: { withHeadings: true, content: rows } }]).split('\n').length, 200001);
+  assert.ok(md([{ type: 'code', data: { code: '```\n'.repeat(200000) } }]).startsWith('````\n'));
+  assert.ok(inlineHtmlToMarkdownLossy('<code>' + '`a'.repeat(200000) + '</code>').startsWith('``'));
+});
+
+test('hostile inline input stays linear', () => {
+  const cases = ['<b>x'.repeat(80000), '<b>a' + ' '.repeat(1000000) + 'a</b>', 'x' + '<br>'.repeat(250000),
+    '<b>'.repeat(50000) + '</i>'.repeat(50000), ('<i>a</i>').repeat(100000)];
+  for (const c of cases) {
+    const t = Date.now();
+    inlineHtmlToMarkdownLossy(c);
+    assert.ok(Date.now() - t < 3000, c.slice(0, 20) + ' took ' + (Date.now() - t) + ' ms');
+  }
+});
+
+test('setext underline, !, ~, trailing # and empty checklist stay literal', () => {
+  assert.match(html(md([p('a<br>==')])), /^<p>a<br>\s*==<\/p>/);
+  assert.match(html(md([p('a<br>--')])), /^<p>a<br>\s*--<\/p>/);
+  assert.match(html(md([p('a<br>=')])), /^<p>a<br>\s*=<\/p>/);
+  assert.equal(md([p('===')]), '\\===');
+  assert.ok(!/<img/.test(html(md([p('!<a href="https://x.ru">y</a>')]))));
+  assert.ok(!/<del>/.test(html(md([p('~x~ ~~y~~')]))));
+  assert.match(html(md([{ type: 'header', data: { text: 'Заголовок #', level: 2 } }])), /<h2[^>]*>Заголовок #<\/h2>/);
+  assert.match(html(md([{ type: 'list', data: { style: 'checklist', items: [{ content: '', meta: {}, items: [] }] } }])),
+    /<input[^>]*type="checkbox"/);
+});
+
+test('adjacent same tags merge, &amp; stays literal', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<i>a</i><i>b</i>'), '*ab*');
+  assert.equal(inlineHtmlToMarkdownLossy('<b>a</b><b>b</b>'), '**ab**');
+  assert.match(html(md([p('&amp;lt;b&amp;gt; &amp;copy;')])), /&amp;lt;b&amp;gt; &amp;copy;/);
+});
+
+test('adjacent list blocks stay separate lists', () => {
+  const ul = (t: string) => ({ type: 'list', data: { style: 'unordered', items: [{ content: t, meta: {}, items: [] }] } });
+  const out = html(md([ul('a'), ul('b'), { type: 'list', data: { style: 'ordered', meta: { start: 5 }, items: [{ content: 'c', meta: {}, items: [] }] } }]));
+  assert.equal((out.match(/<ul>/g) ?? []).length, 2);
+  assert.match(out, /<ol start="5">/);
+  assert.ok(!/<li>\s*<p>/.test(out));
+});
+
+test('quote caption is escaped, code span pads edge backticks', () => {
+  assert.equal(md([{ type: 'quote', data: { text: 'q', caption: '*a* [b]' } }]), '> q\n>\n> — \\*a\\* \\[b\\]');
+  assert.equal(inlineHtmlToMarkdownLossy('<code>`x`</code>'), '`` `x` ``');
+});
+
+test('a stray closing tag does not close the open ones', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<b>a</i>b</b>'), '**ab**');
 });

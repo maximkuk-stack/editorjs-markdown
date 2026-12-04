@@ -7,6 +7,7 @@
   mermaid, tables, images, galleries, video/attachments/embeds as links, columns and spoilers flattened; other blocks
   become a placeholder and are listed in `unsupported`.
 - `inlineHtmlToMarkdownLossy(html, mode)` — inline part of the export.
+- URLs: allow-list of schemes, `&`/`\` encoded; every `<` in text escaped; linear time on hostile input.
 - `exports` now includes `./package.json`.
 
 ## 1.0.0 — 2026-12-03
