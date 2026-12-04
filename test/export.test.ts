@@ -32,7 +32,7 @@ const inline: Array<[string, string]> = [
   ['<br>a<br>', 'a'],
   ['2 * 3 = [6]', '2 \\* 3 = \\[6\\]'],
   ['snake_case и _курсив_', 'snake_case и \\_курсив\\_'],
-  ['&lt;script&gt;alert(1)&lt;/script&gt;', '\\<script>alert(1)\\</script>'],
+  ['&lt;script&gt;alert(1)&lt;/script&gt;', '&lt;script>alert(1)&lt;/script>'],
   ['<script>alert(1)</script>текст', 'текст'],
   ['<style>p{}</style>текст', 'текст'],
   ['a&nbsp;b &amp; c &#169; &#x41;', 'a b & c © A'],
@@ -114,9 +114,9 @@ test('code: language from language or languageCode, fence longer than content', 
   assert.equal(md([{ type: 'mermaid', data: { code: 'graph TD; A-->B', caption: '' } }]), '```mermaid\ngraph TD; A-->B\n```');
 });
 
-test('table with and without headings, pipes escaped, ragged rows padded', () => {
+test('table with and without headings, pipes escaped, ragged rows left to GFM', () => {
   assert.equal(md([{ type: 'table', data: { withHeadings: true, content: [['Имя', 'a|b'], ['Иван']] } }]),
-    '| Имя | a\\|b |\n| --- | --- |\n| Иван |  |');
+    '| Имя | a\\|b |\n| --- | --- |\n| Иван |');
   assert.equal(md([{ type: 'table', data: { withHeadings: false, content: [['1', '2']] } }]),
     '|  |  |\n| --- | --- |\n| 1 | 2 |');
   assert.equal(md([{ type: 'table', data: { content: [] } }]), '');
@@ -390,4 +390,80 @@ test('URLs: #fragment with colon kept, U+2028 and NBSP encoded as UTF-8, big sta
 test('escaping noise: < before space or digit stays plain', () => {
   assert.equal(inlineHtmlToMarkdownLossy('a &lt; b, 1&lt;2, x&lt;=y'), 'a < b, 1<2, x<=y');
   assert.ok(!/<[a-z]/i.test(html(md([p('a &lt; b')])).replace(/<\/?p>/g, '')));
+});
+
+
+// ───────────── regressions from the third review (04.12) ─────────────
+test('a broken link cannot let a code span leak raw HTML', () => {
+  for (const src of ['<a href="/`">t<br></a><code>&lt;img src=x onerror=alert(1)&gt;</code>',
+    '<a href="https://x/">a<a href="/`">b</a></a><code>&lt;img src=x onerror=alert(1)&gt;</code>',
+    '<a href="/`">t</a><code>&lt;javascript:alert(1)&gt;</code>']) {
+    const out = html(md([p(src)]));
+    assert.ok(!parse5Like(out.replace(/"[^"]*"/g, '""')) && !/href="javascript:/i.test(out), src + ' → ' + out);
+  }
+  assert.equal(md([p('<a href="/a`b">t</a>')]), '[t](/a%60b)');
+});
+
+test('GFM autolinks do not swallow escaping of <', () => {
+  for (const src of ['http://x&lt;img src=x onerror=alert(1)&gt;', 'www.x.ru&lt;img src=x onerror=alert(1)&gt;',
+    'https://kb.example/a&lt;script&gt;alert(1)&lt;/script&gt;']) {
+    const out = html(md([p(src)]));
+    assert.ok(!/<(?:img|script)\b/i.test(out.replace(/"[^"]*"/g, '""')), src + ' → ' + out);
+  }
+});
+
+test('nested same emphasis does not produce ~~~~ fences or ****', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<s><s>Old</s></s>'), '~~Old~~');
+  assert.equal(inlineHtmlToMarkdownLossy('<del><strike>x</strike></del>'), '~~x~~');
+  assert.equal(inlineHtmlToMarkdownLossy('<b><b>a</b></b><b>c</b>'), '**ac**');
+  assert.equal(inlineHtmlToMarkdownLossy('<i>a</i><i><i>b</i></i>'), '*ab*');
+  const out = html(md([p('<s><s>Old price</s></s>'), { type: 'code', data: { code: '~~~~\n<img src=x onerror=alert(1)>' } }]));
+  assert.ok(!parse5Like(out.replace(/"[^"]*"/g, '""')), out);
+  const out2 = html(md([p('x <del><strike><code>&lt;img src=x onerror=alert(1)&gt;</code> y</strike></del>')]));
+  assert.ok(!parse5Like(out2.replace(/"[^"]*"/g, '""')), out2);
+});
+
+test('<br> inside emphasis or a link is a space; nested <a> ignored', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('<b>a<br></b>b'), '**a** b');
+  assert.equal(inlineHtmlToMarkdownLossy('<a href="/x">t<br></a>'), '[t](/x)');
+  assert.equal(inlineHtmlToMarkdownLossy('<a href="/x">a<a href="/y">b</a></a>'), '[ab](/x)');
+});
+
+test('table body rows are not padded: output proportional to input', () => {
+  const content = [Array(64).fill('x'), ...Array.from({ length: 333000 }, () => [])];
+  const t = Date.now();
+  const out = md([{ type: 'table', data: { withHeadings: true, content } }]);
+  assert.ok(Date.now() - t < 3000 && out.length < 4_000_000, String(out.length));
+});
+
+test('more line-start and table escapes; list numbers stay list items', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('&gt;x'), '\\>x');
+  assert.ok(!/<table/.test(html(md([p('a | b<br>-|-')]))));
+  const out = html(md([{ type: 'list', data: { style: 'ordered', meta: { start: 999999999 }, items: ['a', 'b'] } }]));
+  assert.equal((out.match(/<li>/g) ?? []).length, 2);
+});
+
+test('lists separated across columns and after a <br> item', () => {
+  const ul = (t: string) => ({ type: 'list', data: { style: 'unordered', items: [{ content: t, meta: {}, items: [] }] } });
+  const out = html(md([{ type: 'columns', data: { cols: [{ blocks: [ul('a')] }] } },
+    { type: 'columns', data: { cols: [{ blocks: [ul('b')] }] } }, ul('c<br>d'), ul('e')]));
+  assert.equal((out.match(/<ul>/g) ?? []).length, 4, out);
+});
+
+test('stripHidden: empty comments, --!>, script-like names', () => {
+  assert.equal(inlineHtmlToMarkdownLossy('a<!-->b<!--->c<!-- x --!>d'), 'abcd');
+  assert.equal(inlineHtmlToMarkdownLossy('<script-x>видно</script-x>'), 'видно');
+  assert.equal(inlineHtmlToMarkdownLossy('<SCRIPT >x</script >y'), 'y');
+  const t = Date.now();
+  inlineHtmlToMarkdownLossy('<!-- a -->'.repeat(200000));
+  assert.ok(Date.now() - t < 3000);
+});
+
+test('list inside a titled spoiler is separated from the next list; pipe in a code span in a cell', () => {
+  const ul = (t: string) => ({ type: 'list', data: { style: 'unordered', items: [{ content: t, meta: {}, items: [] }] } });
+  const out = html(md([{ type: 'spoiler', data: { title: 'T', items: { blocks: [ul('a')] } } }, ul('b')]));
+  assert.equal((out.match(/<ul>/g) ?? []).length, 2, out);
+  const t = md([{ type: 'table', data: { withHeadings: true, content: [['h'], ['<code>a|b</code>']] } }]);
+  assert.equal(t.split('\n')[2], '| `a\\|b` |');
+  assert.equal((html(t).match(/<td>/g) ?? []).length, 1);
 });

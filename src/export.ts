@@ -66,9 +66,10 @@ const WORD = /[\p{L}\p{N}]/u;
  */
 function escapeText(text: string): string {
   return text
-    .replace(/[\\`*[\]~]/g, '\\$&')
-    .replace(/<(?![\s\d=])/g, '\\<')
+    .replace(/[\\`*[\]~|]/g, '\\$&')
     .replace(/&(?=#|[A-Za-z])/g, '\\&')
+    // an entity, not `\<`: a GFM autolink would swallow the backslash and leave a raw `<`
+    .replace(/<(?![\s\d=])/g, '&lt;')
     .replace(/!(?=\\\[|$)/g, '\\!')
     .replace(/_/g, (u, i: number, all: string) => (WORD.test(all[i - 1] ?? '') && WORD.test(all[i + 1] ?? '') ? u : '\\_'));
 }
@@ -76,7 +77,8 @@ function escapeText(text: string): string {
 /** Escapes what only matters at the start of a line (block syntax). */
 function escapeLineStart(line: string): string {
   return line
-    .replace(/^(\s*)([#>+-])(?=\s|$)/, '$1\\$2')
+    .replace(/^(\s*)>/, '$1\\>')
+    .replace(/^(\s*)([#+-])(?=\s|$)/, '$1\\$2')
     .replace(/^(\s*)(#{1,6})(?=\s|$)/, '$1\\$2')
     .replace(/^(\s*)(\d{1,9})([.)])(?=\s|$)/, '$1$2\\$3')
     .replace(/^(\s*)(=+|-{2,}|_{3,})(\s*)$/, '$1\\$2$3');
@@ -94,18 +96,17 @@ const SAFE_SCHEME = /^(?:https?|mailto|tel|ftp):/i;
 function safeUrl(raw: unknown, ctx: Ctx): string | null {
   const url = decodeEntities(str(raw), false).trim();
   if (!url) return null;
-  const probe = url.replace(/[\u0000- \u007f-\u009f\\]/g, '');
   // ':' before the first '/' or '?' is a scheme for the browser unless the URL is an #anchor;
   // '&' there may be an entity some renderer decodes into ':' — treat it the same way
-  const scheme = !probe.startsWith('#') && (/^[^/?#]*:/.test(probe) || /^[^/?]*&/.test(probe));
-  if (scheme && !SAFE_SCHEME.test(probe)) return null;
+  const scheme = !url.startsWith('#') && (/^[^/?#]*:/.test(url) || /^[^/?]*&/.test(url));
+  if (scheme && !SAFE_SCHEME.test(url)) return null;
   const base = ctx.opts.baseUrl;
   const relative = !scheme && !url.startsWith('//') && !url.startsWith('#');
   const full = relative && base ? base.replace(/\/+$/, '') + (url.startsWith('/') ? '' : '/') + url : url;
   // '\\' is '/' for browsers in http(s) URLs; whitespace and brackets are percent-encoded (UTF-8)
   return full
     .replace(/\\/g, '/')
-    .replace(/[\s()<>\u2028\u2029]/g, (ch) => (ch === '(' ? '%28' : ch === ')' ? '%29' : encodeURIComponent(ch)))
+    .replace(/[\s()<>`\u2028\u2029]/g, (ch) => (ch === '(' ? '%28' : ch === ')' ? '%29' : encodeURIComponent(ch)))
     .replace(/&/g, '&amp;');
 }
 
@@ -148,15 +149,26 @@ function stripHidden(html: string): string {
   const lower = html.toLowerCase();
   const out: string[] = [];
   let i = 0;
+  // next '-->' / '--!>' positions, searched again only when passed: keeps the scan linear
+  let dash = -2;
+  let bang = -2;
+  const next = (pos: number, at: number, what: string) => (pos === -1 || pos >= at ? pos : lower.indexOf(what, at));
   for (;;) {
     const lt = lower.indexOf('<', i);
     if (lt < 0) break;
     let end = -1;
     if (lower.startsWith('<!--', lt)) {
-      const close = lower.indexOf('-->', lt + 4);
-      end = close < 0 ? html.length : close + 3;
+      const empty = /^<!--(?:>|->)/.exec(lower.slice(lt, lt + 6)); // <!--> and <!---> are complete comments
+      if (empty) {
+        end = lt + empty[0].length;
+      } else {
+        dash = next(dash, lt + 4, '-->');
+        bang = next(bang, lt + 4, '--!>');
+        const close = dash < 0 ? bang : bang < 0 ? dash : Math.min(dash, bang);
+        end = close < 0 ? html.length : close + (close === bang ? 4 : 3);
+      }
     } else {
-      const m = /^<(script|style)\b/.exec(lower.slice(lt, lt + 8));
+      const m = /^<(script|style)(?=[\s/>]|$)/.exec(lower.slice(lt, lt + 8));
       if (m) {
         const close = lower.indexOf('</' + m[1], lt);
         const gt = close < 0 ? -1 : lower.indexOf('>', close);
@@ -217,7 +229,10 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     if (f.tag === 'code') { const t = (code ?? []).join(''); code = null; append(codeSpan(t)); return; }
     const inner = body(f);
     if (f.tag === 'a') append(f.href ? link(inner, f.href) : inner);
-    else if (has(WRAP, f.tag)) emphasis(inner, WRAP[f.tag]);
+    // <s><s>x</s></s> would give ~~~~ (a code fence); the outer markers already cover it
+    else if (has(WRAP, f.tag) && !stack.some((x) => has(WRAP, x.tag) && WRAP[x.tag] === WRAP[f.tag])) {
+      emphasis(inner, WRAP[f.tag]);
+    }
     else append(inner);
   };
   // attribute values stop at '<', so a stray quote cannot make the scan quadratic
@@ -237,7 +252,8 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     }
     if (name === 'br') {
       if (code !== null) code.push(' ');
-      else append(mode === 'block' ? '\\\n' : ' ');
+      // a hard break inside a link or emphasis would leave a dangling `\` that breaks its syntax
+      else append(mode === 'block' && stack.length === 1 ? '\\\n' : ' ');
       continue;
     }
     if (code !== null) continue; // no markup inside code: its text only
@@ -249,6 +265,7 @@ export function inlineHtmlToMarkdownLossy(html: unknown, mode: Mode = 'block', c
     }
     if (/^(?:area|base|col|embed|hr|input|link|meta|source|track|wbr)$/.test(name)) continue;
     if (stack.length > MAX_INLINE_DEPTH) continue;
+    if (name === 'a' && open.get('a')) continue; // links cannot nest
     let href: string | null = null;
     if (name === 'a') {
       const h = /\shref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag[3]);
@@ -292,7 +309,7 @@ function listItems(items: unknown, style: string, ctx: Ctx, start: number): stri
   for (const item of items) {
     const content = isObj(item) ? item.content ?? item.text : item;
     const checked = isObj(item) && isObj(item.meta) && item.meta.checked === true;
-    const marker = style === 'ordered' ? n + '.' : style === 'checklist' ? '- [' + (checked ? 'x' : ' ') + ']' : '-';
+    const marker = style === 'ordered' ? Math.min(n, 999999999) + '.' : style === 'checklist' ? '- [' + (checked ? 'x' : ' ') + ']' : '-';
     const pad = ' '.repeat(style === 'ordered' ? String(n).length + 2 : 2);
     const text = inlineHtmlToMarkdownLossy(content, 'block', ctx);
     lines.push(text ? indentLines(text, pad, marker + ' ') : style === 'checklist' ? marker + ' &nbsp;' : marker);
@@ -314,10 +331,13 @@ function table(data: Record<string, any>, ctx: Ctx): string {
   for (const r of rows) if (r.length > width) width = r.length;
   width = Math.min(width, MAX_TABLE_COLUMNS);
   if (!width) return '';
-  const cell = (v: unknown) => inlineHtmlToMarkdownLossy(v, 'line', ctx).replace(/\|/g, '\\|');
-  const line = (r: unknown[]) => '| ' + Array.from({ length: width }, (_, i) => cell(r[i])).join(' | ') + ' |';
+  // text already has `\|`; a pipe inside a code span still needs it in a GFM table
+  const cell = (v: unknown) => inlineHtmlToMarkdownLossy(v, 'line', ctx).replace(/(?<!\\)\|/g, '\\|');
+  // body rows are not padded to the width (GFM fills missing cells): output stays proportional to input
+  const line = (r: unknown[], n: number) => '| ' + Array.from({ length: n }, (_, i) => cell(r[i])).join(' | ') + ' |';
   const head = data.withHeadings ? rows.shift()! : [];
-  return [line(head), '|' + ' --- |'.repeat(width), ...rows.map(line)].join('\n');
+  const body = rows.map((r) => line(r, Math.max(1, Math.min(r.length, width))));
+  return [line(head, width), '|' + ' --- |'.repeat(width), ...body].join('\n');
 }
 
 function code(source: unknown, lang: unknown): string {
@@ -438,18 +458,19 @@ function block(raw: unknown, ctx: Ctx): string {
 }
 
 const LIST_LINE = /^ *(?:-|\d{1,9}\.)(?: |$)/;
+const LIST_LINE_ANY = /\n *(?:-|\d{1,9}\.)(?: |$)/;
 
 function blocks(list: unknown, ctx: Ctx): string {
   if (!Array.isArray(list)) return '';
   let out = '';
-  let last = '';
+  let last = false;
   for (const b of list) {
     const md = block(b, ctx);
     if (md.trim() === '') continue;
     // a list right after a list would merge into one: an empty comment ends the first
-    const merge = LIST_LINE.test(last) && LIST_LINE.test(md);
+    const merge = LIST_LINE.test(md) && last;
     out += (out ? (merge ? '\n\n<!-- -->\n\n' : '\n\n') : '') + md;
-    last = md.slice(md.lastIndexOf('\n') + 1);
+    last = LIST_LINE.test(md) || LIST_LINE_ANY.test(md);
   }
   return out;
 }
